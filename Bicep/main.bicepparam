@@ -1,0 +1,10 @@
+using 'main.bicep'
+
+param environmentName = 'flexenvironment'
+param location = 'eastus'
+param functionAppRuntime = 'custom'
+param functionAppRuntimeVersion = '1.0'
+param resourceGroupName = 'rgp-flexenvironment'
+param functionPlanName = 'flexfunctionplan'
+param functionAppName = 'flexfuncmoimha2025jun30'
+param storageAccountName = 'flexstorage2025jun30'
