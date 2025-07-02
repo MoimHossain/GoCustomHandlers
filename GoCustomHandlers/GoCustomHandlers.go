@@ -9,30 +9,36 @@ import (
 	"time"
 )
 
-func simpleHttpTriggerHandler(w http.ResponseWriter, r *http.Request) {
-	t := time.Now()
-	fmt.Println(t.Month())
-	fmt.Println(t.Day())
-	fmt.Println(t.Year())
-	ua := r.Header.Get("User-Agent")
-	fmt.Printf("user agent is: %s \n", ua)
-	invocationid := r.Header.Get("X-Azure-Functions-InvocationId")
-	fmt.Printf("invocationid is: %s \n", invocationid)
+// Invocation request structure for Azure Functions invocation protocol
+type InvocationRequest struct {
+	Data map[string]interface{} `json:"Data"`
+}
 
-	queryParams := r.URL.Query()
-
-	for k, v := range queryParams {
-		fmt.Println("k:", k, "v:", v)
-	}
-
-	w.Write([]byte("Hello World from go worker"))
+// Invocation response structure for Azure Functions invocation protocol
+type InvocationResponse struct {
+	Outputs     map[string]interface{} `json:"Outputs"`
+	Logs        []string               `json:"Logs"`
+	ReturnValue interface{}            `json:"ReturnValue"`
 }
 
 func timerTriggerHandler(w http.ResponseWriter, r *http.Request) {
 	fmt.Printf("Timer trigger handler called: %s %s\n", r.Method, r.URL.Path)
+
+	// Parse the invocation request when enableForwardingHttpRequest is false
+	var invocationReq InvocationRequest
+	err := json.NewDecoder(r.Body).Decode(&invocationReq)
+	if err != nil {
+		fmt.Printf("Error parsing invocation request: %v\n", err)
+		http.Error(w, "Invalid invocation request", http.StatusBadRequest)
+		return
+	}
+
 	t := time.Now()
 	fmt.Printf("Timer trigger executed at: %s\n", t.Format("2006-01-02 15:04:05"))
 	fmt.Printf("Current timestamp: %d\n", t.Unix())
+
+	// Log invocation data
+	fmt.Printf("Invocation data: %+v\n", invocationReq.Data)
 
 	// Log some basic information
 	invocationid := r.Header.Get("X-Azure-Functions-InvocationId")
@@ -40,19 +46,14 @@ func timerTriggerHandler(w http.ResponseWriter, r *http.Request) {
 		fmt.Printf("Timer trigger invocation ID: %s\n", invocationid)
 	}
 
-	// Log all headers for debugging
-	fmt.Println("Headers:")
-	for k, v := range r.Header {
-		fmt.Printf("  %s: %v\n", k, v)
-	}
-
-	// Create the proper response format for Azure Functions
-	response := map[string]interface{}{
-		"Outputs": map[string]interface{}{},
-		"Logs": []string{
+	// Create the proper response format for Azure Functions invocation protocol
+	response := InvocationResponse{
+		Outputs: map[string]interface{}{},
+		Logs: []string{
 			fmt.Sprintf("Timer executed at %s", t.Format("2006-01-02 15:04:05")),
+			fmt.Sprintf("Timer trigger processed successfully at %d", t.Unix()),
 		},
-		"ReturnValue": nil,
+		ReturnValue: nil,
 	}
 
 	// Set proper content type and return JSON
@@ -75,7 +76,7 @@ func main() {
 		fmt.Println("FUNCTIONS_CUSTOMHANDLER_PORT: " + customHandlerPort)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/SimpleHttpTrigger", simpleHttpTriggerHandler)
+	//mux.HandleFunc("/api/SimpleHttpTrigger", simpleHttpTriggerHandler)
 
 	// Register timer trigger with multiple possible paths
 	mux.HandleFunc("/api/timerTrigger", timerTriggerHandler)
