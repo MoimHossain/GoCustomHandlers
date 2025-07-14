@@ -1,0 +1,12 @@
+
+
+###
+GET https://flexfuncmoimha2025jun30.azurewebsites.net/api/hello?
+Accept: application/json
+Content-Type: application/json
+
+{
+  "name": "World"
+}
+
+
