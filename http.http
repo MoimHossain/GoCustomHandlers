@@ -1,7 +1,7 @@
 
 
 ###
-GET https://flexfuncmoimha2025jun30.azurewebsites.net/api/hello?
+GET https://flexfuncmoimha2025jun30.azurewebsites.net/api/hello?code=
 Accept: application/json
 Content-Type: application/json
 
