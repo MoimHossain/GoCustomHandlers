@@ -23,7 +23,7 @@ type HttpResponse struct {
 
 func simpleHttpTriggerHandler(w http.ResponseWriter, r *http.Request) {
 	t := time.Now()
-	fmt.Printf("=== [MOIMHA] Request received at: %s ===\n", t.Format("2006-01-02 15:04:05"))
+	fmt.Printf("=== [MOIMHA] Timer Elapsed at: %s ===\n", t.Format("2006-01-02 15:04:05"))
 	fmt.Println("Method:", r.Method)
 	fmt.Println("URL:", r.URL)
 	fmt.Println("Host:", r.Host)
