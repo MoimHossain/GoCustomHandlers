@@ -68,6 +68,19 @@ module monitoring 'core/monitor/monitoring.bicep' = {
   }
 }
 
+// Data Collection Endpoint and Rule for OpenTelemetry
+module dataCollection 'core/monitor/datacollection.bicep' = {
+  name: 'datacollection'
+  scope: rg
+  params: {
+    location: location
+    tags: tags
+    dceEndpointName: '${abbrs.monitorDataCollectionEndpoint}${resourceToken}'
+    dcrRuleName: '${abbrs.monitorDataCollectionRule}${resourceToken}'
+    logAnalyticsWorkspaceId: monitoring.outputs.logAnalyticsWorkspaceId
+  }
+}
+
 // Azure Functions Flex Consumption
 module flexFunction 'core/host/function.bicep' = {
   name: 'functionapp'
@@ -83,5 +96,13 @@ module flexFunction 'core/host/function.bicep' = {
     functionAppRuntime: functionAppRuntime
     functionAppRuntimeVersion: functionAppRuntimeVersion
     maximumInstanceCount: maximumInstanceCount
+    dceEndpointUrl: dataCollection.outputs.dataCollectionEndpointUrl
+    dcrImmutableId: dataCollection.outputs.dataCollectionRuleImmutableId
   }
 }
+
+// Outputs for OpenTelemetry configuration
+output AZURE_FUNCTION_APP_NAME string = flexFunction.outputs.name
+output AZURE_APPLICATION_INSIGHTS_CONNECTION_STRING string = monitoring.outputs.applicationInsightsConnectionString
+output AZURE_DCE_ENDPOINT_URL string = dataCollection.outputs.dataCollectionEndpointUrl
+output AZURE_DCR_IMMUTABLE_ID string = dataCollection.outputs.dataCollectionRuleImmutableId

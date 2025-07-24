@@ -8,6 +8,8 @@ param functionAppRuntime string = 'node'
 param functionAppRuntimeVersion string = '20'
 param maximumInstanceCount int = 100
 param applicationInsightsName string
+param dceEndpointUrl string = ''
+param dcrImmutableId string = ''
 
 resource storage 'Microsoft.Storage/storageAccounts@2023-01-01' existing = {
   name: storageAccountName
@@ -51,6 +53,26 @@ resource flexFuncApp 'Microsoft.Web/sites@2023-12-01' = {
           name: 'APPINSIGHTS_INSTRUMENTATIONKEY'
           value: applicationInsights.properties.ConnectionString
         }
+        {
+          name: 'AZURE_DCE_ENDPOINT_URL'
+          value: dceEndpointUrl
+        }
+        {
+          name: 'AZURE_DCR_IMMUTABLE_ID'
+          value: dcrImmutableId
+        }
+        {
+          name: 'OTEL_SERVICE_NAME'
+          value: appName
+        }
+        {
+          name: 'OTEL_SERVICE_VERSION'
+          value: '1.0.0'
+        }
+        {
+          name: 'OTEL_RESOURCE_ATTRIBUTES'
+          value: 'service.name=${appName},service.version=1.0.0'
+        }
       ]
     }
     functionAppConfig: {
@@ -90,3 +112,7 @@ resource storageRoleAssignment 'Microsoft.Authorization/roleAssignments@2022-04-
     principalType: 'ServicePrincipal'
   }
 }
+
+// Outputs
+output name string = flexFuncApp.name
+output principalId string = flexFuncApp.identity.principalId
