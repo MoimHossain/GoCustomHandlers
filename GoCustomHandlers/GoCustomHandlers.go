@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -86,11 +87,14 @@ func NewAzureMonitorExporter(dceEndpoint, dcrRuleId, streamName string, cred azc
 
 // SendTelemetry sends telemetry data to Azure Monitor DCE
 func (e *AzureMonitorExporter) SendTelemetry(ctx context.Context, data []TelemetryData) error {
+	fmt.Printf("=== [AZURE MONITOR] SendTelemetry called ===\n")
+	
 	if e.credential == nil {
 		log.Printf("No credential available, skipping Azure Monitor export")
 		return nil
 	}
 
+	fmt.Printf("Getting access token for Azure Monitor...\n")
 	// Get access token
 	token, err := e.credential.GetToken(ctx, policy.TokenRequestOptions{
 		Scopes: []string{"https://monitor.azure.com/.default"},
@@ -98,6 +102,7 @@ func (e *AzureMonitorExporter) SendTelemetry(ctx context.Context, data []Telemet
 	if err != nil {
 		return fmt.Errorf("failed to get access token: %w", err)
 	}
+	fmt.Printf("Access token obtained successfully\n")
 
 	// Prepare the request
 	jsonData, err := json.Marshal(data)
@@ -106,6 +111,8 @@ func (e *AzureMonitorExporter) SendTelemetry(ctx context.Context, data []Telemet
 	}
 
 	url := fmt.Sprintf("%s/dataCollectionRules/%s/streams/%s?api-version=2023-01-01", e.dceEndpoint, e.dcrRuleId, e.streamName)
+	fmt.Printf("Sending telemetry to URL: %s\n", url)
+	fmt.Printf("Payload size: %d bytes\n", len(jsonData))
 
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))
 	if err != nil {
@@ -115,13 +122,30 @@ func (e *AzureMonitorExporter) SendTelemetry(ctx context.Context, data []Telemet
 	req.Header.Set("Authorization", "Bearer "+token.Token)
 	req.Header.Set("Content-Type", "application/json")
 
+	fmt.Printf("Making HTTP request to Azure Monitor...\n")
 	resp, err := e.httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusNoContent {
+	fmt.Printf("Azure Monitor response status: %d\n", resp.StatusCode)
+	fmt.Printf("Expected status: %d (No Content) or %d (OK)\n", http.StatusNoContent, http.StatusOK)
+	
+	// Always read the response body for debugging purposes
+	bodyBytes, readErr := io.ReadAll(resp.Body)
+	if readErr != nil {
+		fmt.Printf("Failed to read response body: %v\n", readErr)
+	} else {
+		if len(bodyBytes) > 0 {
+			fmt.Printf("Response body: %s\n", string(bodyBytes))
+		} else {
+			fmt.Printf("Response body is empty\n")
+		}
+	}
+	
+	// Accept both 204 (No Content) and 200 (OK) as success
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
@@ -131,6 +155,8 @@ func (e *AzureMonitorExporter) SendTelemetry(ctx context.Context, data []Telemet
 
 // initTelemetry initializes OpenTelemetry with Azure Monitor
 func initTelemetry(ctx context.Context) (func(context.Context) error, error) {
+	fmt.Printf("=== [OTEL INIT] Starting telemetry initialization ===\n")
+	
 	// Get configuration from environment
 	serviceName := os.Getenv("OTEL_SERVICE_NAME")
 	if serviceName == "" {
@@ -150,15 +176,15 @@ func initTelemetry(ctx context.Context) (func(context.Context) error, error) {
 	fmt.Printf("DCR ID: %s\n", dcrImmutableId)
 
 	// Create resource with service information
-	res, err := resource.Merge(
-		resource.Default(),
-		resource.NewWithAttributes(
-			semconv.SchemaURL,
+	res, err := resource.New(
+		context.Background(),
+		resource.WithAttributes(
 			semconv.ServiceNameKey.String(serviceName),
 			semconv.ServiceVersionKey.String(serviceVersion),
 			attribute.String("cloud.provider", "azure"),
 			attribute.String("azure.function.name", serviceName),
 		),
+		resource.WithSchemaURL(semconv.SchemaURL),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create resource: %w", err)
@@ -166,15 +192,24 @@ func initTelemetry(ctx context.Context) (func(context.Context) error, error) {
 
 	// Initialize Azure credential and exporter
 	if dceEndpoint != "" && dcrImmutableId != "" {
+		fmt.Printf("Azure Monitor configuration found, creating credentials...\n")
 		cred, err := azidentity.NewDefaultAzureCredential(nil)
 		if err != nil {
 			log.Printf("Failed to create Azure credential: %v", err)
+			fmt.Printf("Azure credential creation failed, will continue without Azure Monitor\n")
 		} else {
+			fmt.Printf("Azure credential created successfully\n")
 			azureExporter = NewAzureMonitorExporter(dceEndpoint, dcrImmutableId, "Custom-OpenTelemetryStream", cred)
 			fmt.Println("Azure Monitor exporter initialized")
 		}
 	} else {
 		fmt.Println("Azure Monitor configuration not found, using local telemetry only")
+		if dceEndpoint == "" {
+			fmt.Println("  - AZURE_DCE_ENDPOINT_URL is missing")
+		}
+		if dcrImmutableId == "" {
+			fmt.Println("  - AZURE_DCR_IMMUTABLE_ID is missing")
+		}
 	}
 
 	// Set up a simple trace provider for basic instrumentation
@@ -222,6 +257,8 @@ func initTelemetry(ctx context.Context) (func(context.Context) error, error) {
 
 // sendOtelToAzure initializes OTEL if not already done and sends telemetry to Azure Monitor
 func sendOtelToAzure(ctx context.Context, spanCtx trace.SpanContext, operationName, message string, statusCode int, duration time.Duration, properties map[string]interface{}) {
+	fmt.Printf("=== [OTEL DEBUG] sendOtelToAzure called ===\n")
+	
 	// Initialize OTEL if not already done
 	if !otelInitialized {
 		fmt.Println("OTEL not initialized, initializing now...")
@@ -235,11 +272,32 @@ func sendOtelToAzure(ctx context.Context, spanCtx trace.SpanContext, operationNa
 		fmt.Println("OTEL initialization completed in sendOtelToAzure")
 	}
 
+	// Check if we have a valid span context
+	if !spanCtx.IsValid() {
+		log.Printf("Invalid span context, cannot send telemetry")
+		return
+	}
+
 	// If Azure exporter is not available, skip sending telemetry
 	if azureExporter == nil {
 		log.Printf("Azure exporter not available, skipping telemetry send")
+		
+		// Debug: Check environment variables
+		dceEndpoint := os.Getenv("AZURE_DCE_ENDPOINT_URL")
+		dcrImmutableId := os.Getenv("AZURE_DCR_IMMUTABLE_ID")
+		fmt.Printf("DEBUG - DCE Endpoint: '%s'\n", dceEndpoint)
+		fmt.Printf("DEBUG - DCR ID: '%s'\n", dcrImmutableId)
+		
+		if dceEndpoint == "" {
+			log.Printf("AZURE_DCE_ENDPOINT_URL environment variable is not set")
+		}
+		if dcrImmutableId == "" {
+			log.Printf("AZURE_DCR_IMMUTABLE_ID environment variable is not set")
+		}
 		return
 	}
+
+	fmt.Printf("Azure exporter available, preparing telemetry data...\n")
 
 	serviceName := os.Getenv("OTEL_SERVICE_NAME")
 	if serviceName == "" {
@@ -267,10 +325,15 @@ func sendOtelToAzure(ctx context.Context, spanCtx trace.SpanContext, operationNa
 		},
 	}
 
+	fmt.Printf("Telemetry data prepared - TraceId: %s, SpanId: %s\n", spanCtx.TraceID().String(), spanCtx.SpanID().String())
+
 	// Send telemetry asynchronously to avoid blocking the request
 	go func() {
+		fmt.Printf("Attempting to send telemetry to Azure Monitor...\n")
 		if err := azureExporter.SendTelemetry(context.Background(), telemetryData); err != nil {
 			log.Printf("Failed to send telemetry to Azure Monitor: %v", err)
+		} else {
+			fmt.Printf("Telemetry sent successfully to Azure Monitor\n")
 		}
 	}()
 }

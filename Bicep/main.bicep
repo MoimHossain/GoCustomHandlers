@@ -101,6 +101,16 @@ module flexFunction 'core/host/function.bicep' = {
   }
 }
 
+// Role assignment for Function App to send data to DCR (separate module to avoid circular dependency)
+module dcrRoleAssignment 'core/monitor/dcr-role-assignment.bicep' = {
+  name: 'dcr-role-assignment'
+  scope: rg
+  params: {
+    dataCollectionRuleId: dataCollection.outputs.dataCollectionRuleId
+    functionAppPrincipalId: flexFunction.outputs.principalId
+  }
+}
+
 // Outputs for OpenTelemetry configuration
 output AZURE_FUNCTION_APP_NAME string = flexFunction.outputs.name
 output AZURE_APPLICATION_INSIGHTS_CONNECTION_STRING string = monitoring.outputs.applicationInsightsConnectionString

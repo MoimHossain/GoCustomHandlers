@@ -166,6 +166,7 @@ resource dataCollectionRule 'Microsoft.Insights/dataCollectionRules@2022-06-01' 
           'workspace'
         ]
         outputStream: 'Custom-OpenTelemetryData_CL'
+        transformKql: 'source'
       }
     ]
     description: 'Data Collection Rule for OpenTelemetry data from Azure Function'
