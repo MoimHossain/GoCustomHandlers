@@ -12,7 +12,7 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -31,6 +31,8 @@ var (
 	meter         metric.Meter
 	counter       metric.Int64Counter
 	azureExporter *AzureMonitorExporter
+	otelInitialized bool
+	otelShutdown   func(context.Context) error
 )
 
 // AzureMonitorExporter sends telemetry to Azure Monitor DCE
@@ -161,20 +163,20 @@ func initTelemetry(ctx context.Context) (func(context.Context) error, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create resource: %w", err)
 	}
-	/*
-		// Initialize Azure credential and exporter
-		if dceEndpoint != "" && dcrImmutableId != "" {
-			cred, err := azidentity.NewDefaultAzureCredential(nil)
-			if err != nil {
-				log.Printf("Failed to create Azure credential: %v", err)
-			} else {
-				azureExporter = NewAzureMonitorExporter(dceEndpoint, dcrImmutableId, "Custom-OpenTelemetryStream", cred)
-				fmt.Println("Azure Monitor exporter initialized")
-			}
+
+	// Initialize Azure credential and exporter
+	if dceEndpoint != "" && dcrImmutableId != "" {
+		cred, err := azidentity.NewDefaultAzureCredential(nil)
+		if err != nil {
+			log.Printf("Failed to create Azure credential: %v", err)
 		} else {
-			fmt.Println("Azure Monitor configuration not found, using local telemetry only")
+			azureExporter = NewAzureMonitorExporter(dceEndpoint, dcrImmutableId, "Custom-OpenTelemetryStream", cred)
+			fmt.Println("Azure Monitor exporter initialized")
 		}
-	*/
+	} else {
+		fmt.Println("Azure Monitor configuration not found, using local telemetry only")
+	}
+
 	// Set up a simple trace provider for basic instrumentation
 	tracerProvider := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
@@ -218,10 +220,25 @@ func initTelemetry(ctx context.Context) (func(context.Context) error, error) {
 	}, nil
 }
 
-// sendTelemetryToAzure sends telemetry data to Azure Monitor
-func sendTelemetryToAzure(ctx context.Context, spanCtx trace.SpanContext, operationName, message string, statusCode int, duration time.Duration, properties map[string]interface{}) {
+// sendOtelToAzure initializes OTEL if not already done and sends telemetry to Azure Monitor
+func sendOtelToAzure(ctx context.Context, spanCtx trace.SpanContext, operationName, message string, statusCode int, duration time.Duration, properties map[string]interface{}) {
+	// Initialize OTEL if not already done
+	if !otelInitialized {
+		fmt.Println("OTEL not initialized, initializing now...")
+		shutdown, err := initTelemetry(ctx)
+		if err != nil {
+			log.Printf("Failed to initialize OTEL during sendOtelToAzure: %v", err)
+			return
+		}
+		otelShutdown = shutdown
+		otelInitialized = true
+		fmt.Println("OTEL initialization completed in sendOtelToAzure")
+	}
+
+	// If Azure exporter is not available, skip sending telemetry
 	if azureExporter == nil {
-		return // No Azure Monitor configured
+		log.Printf("Azure exporter not available, skipping telemetry send")
+		return
 	}
 
 	serviceName := os.Getenv("OTEL_SERVICE_NAME")
@@ -250,6 +267,7 @@ func sendTelemetryToAzure(ctx context.Context, spanCtx trace.SpanContext, operat
 		},
 	}
 
+	// Send telemetry asynchronously to avoid blocking the request
 	go func() {
 		if err := azureExporter.SendTelemetry(context.Background(), telemetryData); err != nil {
 			log.Printf("Failed to send telemetry to Azure Monitor: %v", err)
@@ -259,15 +277,34 @@ func sendTelemetryToAzure(ctx context.Context, spanCtx trace.SpanContext, operat
 
 // simpleHttpTriggerHandler handles HTTP requests with OpenTelemetry instrumentation
 func simpleHttpTriggerHandler(w http.ResponseWriter, r *http.Request) {
-	// Start a new span for this request
-	ctx, span := tracer.Start(r.Context(), "http_request",
-		trace.WithAttributes(
-			semconv.HTTPMethodKey.String(r.Method),
-			semconv.HTTPURLKey.String(r.URL.String()),
-			semconv.HTTPUserAgentKey.String(r.Header.Get("User-Agent")),
-		),
-	)
-	defer span.End()
+	ctx := r.Context()
+	
+	// Initialize OTEL if not already done (lazy initialization)
+	if !otelInitialized {
+		fmt.Println("OTEL not initialized in handler, initializing now...")
+		shutdown, err := initTelemetry(ctx)
+		if err != nil {
+			log.Printf("Failed to initialize OTEL in handler: %v", err)
+			// Continue without OTEL functionality
+		} else {
+			otelShutdown = shutdown
+			otelInitialized = true
+			fmt.Println("OTEL initialization completed in handler")
+		}
+	}
+
+	var span trace.Span
+	// Only start span if OTEL is properly initialized
+	if otelInitialized && tracer != nil {
+		ctx, span = tracer.Start(ctx, "http_request",
+			trace.WithAttributes(
+				semconv.HTTPMethodKey.String(r.Method),
+				semconv.HTTPURLKey.String(r.URL.String()),
+				semconv.HTTPUserAgentKey.String(r.Header.Get("User-Agent")),
+			),
+		)
+		defer span.End()
+	}
 
 	startTime := time.Now()
 	t := time.Now()
@@ -284,26 +321,32 @@ func simpleHttpTriggerHandler(w http.ResponseWriter, r *http.Request) {
 	invocationId := r.Header.Get("X-Azure-Functions-InvocationId")
 	fmt.Printf("InvocationId: %s\n", invocationId)
 
-	// Add custom attributes to span
-	span.SetAttributes(
-		attribute.String("azure.function.invocation_id", invocationId),
-		attribute.String("http.remote_addr", r.RemoteAddr),
-	)
+	// Add custom attributes to span if span exists
+	if span != nil {
+		span.SetAttributes(
+			attribute.String("azure.function.invocation_id", invocationId),
+			attribute.String("http.remote_addr", r.RemoteAddr),
+		)
+	}
 
 	queryParams := r.URL.Query()
 	if len(queryParams) > 0 {
 		fmt.Println("Query parameters:")
 		for k, v := range queryParams {
 			fmt.Printf("  %s: %v\n", k, v)
-			span.SetAttributes(attribute.StringSlice("http.query."+k, v))
+			if span != nil {
+				span.SetAttributes(attribute.StringSlice("http.query."+k, v))
+			}
 		}
 	}
 
-	// Increment request counter
-	counter.Add(ctx, 1, metric.WithAttributes(
-		attribute.String("method", r.Method),
-		attribute.String("endpoint", "/hello"),
-	))
+	// Increment request counter if counter exists
+	if counter != nil {
+		counter.Add(ctx, 1, metric.WithAttributes(
+			attribute.String("method", r.Method),
+			attribute.String("endpoint", "/hello"),
+		))
+	}
 
 	outputs := make(map[string]interface{})
 
@@ -328,48 +371,49 @@ func simpleHttpTriggerHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 
-	// Record response status
-	span.SetAttributes(attribute.Int("http.status_code", 200))
+	// Record response status if span exists
+	if span != nil {
+		span.SetAttributes(attribute.Int("http.status_code", 200))
+	}
 
 	if err := json.NewEncoder(w).Encode(response); err != nil {
 		log.Printf("Failed to write output: %v", err)
-		span.SetAttributes(attribute.String("error", err.Error()))
-		span.SetStatus(codes.Error, "Failed to encode response")
+		if span != nil {
+			span.SetAttributes(attribute.String("error", err.Error()))
+			span.SetStatus(codes.Error, "Failed to encode response")
+		}
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
 
 	duration := time.Since(startTime)
-	span.SetAttributes(attribute.Int64("duration_ms", duration.Milliseconds()))
+	if span != nil {
+		span.SetAttributes(attribute.Int64("duration_ms", duration.Milliseconds()))
+	}
 
-	/*
-		properties := map[string]interface{}{
-			"invocation_id": invocationId,
-			"user_agent":    ua,
-			"remote_addr":   r.RemoteAddr,
-			"method":        r.Method,
-			"url":           r.URL.String(),
-		}
+	// Send telemetry to Azure Monitor (will initialize OTEL if needed)
+	properties := map[string]interface{}{
+		"invocation_id": invocationId,
+		"user_agent":    ua,
+		"remote_addr":   r.RemoteAddr,
+		"method":        r.Method,
+		"url":           r.URL.String(),
+	}
 
-		sendTelemetryToAzure(ctx, span.SpanContext(), "http_request", "HTTP request processed successfully", 200, duration, properties)
-	*/
+	// Only send telemetry if span was created successfully
+	if span != nil {
+		sendOtelToAzure(ctx, span.SpanContext(), "http_request", "HTTP request processed successfully", 200, duration, properties)
+	} else {
+		log.Printf("Span not available, skipping telemetry send")
+	}
+
 	fmt.Printf("Response sent successfully at: %s (duration: %v)\n", t.Format("2006-01-02 15:04:05"), duration)
 }
 
 func main() {
 	ctx := context.Background()
 
-	// Initialize OpenTelemetry
-	shutdown, err := initTelemetry(ctx)
-	if err != nil {
-		log.Fatalf("Failed to initialize telemetry: %v", err)
-	}
-	defer func() {
-		if err := shutdown(ctx); err != nil {
-			log.Printf("Failed to shutdown telemetry: %v", err)
-		}
-	}()
-
+	// Get the custom handler port
 	customHandlerPort, exists := os.LookupEnv("FUNCTIONS_CUSTOMHANDLER_PORT")
 	if !exists {
 		customHandlerPort = "8080" // Default port for local development
@@ -378,14 +422,22 @@ func main() {
 		fmt.Println("FUNCTIONS_CUSTOMHANDLER_PORT: " + customHandlerPort)
 	}
 
+	// Set up HTTP routes - no OTEL initialization here
 	mux := http.NewServeMux()
 
-	// Wrap the handler with OpenTelemetry HTTP instrumentation
-	mux.Handle("/api/hello", otelhttp.NewHandler(
-		http.HandlerFunc(simpleHttpTriggerHandler),
-		"hello-handler",
-	))
+	// Note: We're not wrapping with otelhttp.NewHandler here to avoid early OTEL initialization
+	// OTEL will be initialized lazily when the first request comes in
+	mux.Handle("/api/hello", http.HandlerFunc(simpleHttpTriggerHandler))
 
-	fmt.Printf("Go server starting on port %s with OpenTelemetry and Azure Monitor DCE/DCR...\n", customHandlerPort)
+	// Ensure proper shutdown when the application exits
+	defer func() {
+		if otelInitialized && otelShutdown != nil {
+			if err := otelShutdown(ctx); err != nil {
+				log.Printf("Failed to shutdown telemetry: %v", err)
+			}
+		}
+	}()
+
+	fmt.Printf("Go server starting on port %s (OTEL will be initialized on first request)...\n", customHandlerPort)
 	log.Fatal(http.ListenAndServe(":"+customHandlerPort, mux))
 }
