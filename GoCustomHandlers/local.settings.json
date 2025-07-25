@@ -1,7 +1,10 @@
 {
   "IsEncrypted": false,
   "Values": {
-    "FUNCTIONS_WORKER_RUNTIME": "Custom"
+    "FUNCTIONS_WORKER_RUNTIME": "Custom",
+    "OTEL_SERVICE_NAME": "go-custom-handler-local",
+    "OTEL_SERVICE_VERSION": "1.0.0",
+    "OTEL_RESOURCE_ATTRIBUTES": "service.name=go-custom-handler-local,service.version=1.0.0"
   },
   "ConnectionStrings": {}
 }

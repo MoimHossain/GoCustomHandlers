@@ -133,5 +133,7 @@
     "webSitesFunctions": "func-",
     "webStaticSites": "stapp-",
     "monitorLogAnalytics": "log-",
-    "monitorApplicationInsights": "ai-"
+    "monitorApplicationInsights": "ai-",
+    "monitorDataCollectionEndpoint": "dce-",
+    "monitorDataCollectionRule": "dcr-"
 }

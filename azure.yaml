@@ -1,0 +1,70 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+
+name: go-otel-function
+metadata:
+  template: go-otel-function@0.0.1-beta
+
+services:
+  api:
+    project: ./GoCustomHandlers
+    language: docker
+    host: function
+    
+hooks:
+  predeploy:
+    shell: pwsh
+    run: |
+      Write-Host "🔨 Building Go application..." -ForegroundColor Yellow
+      Set-Location GoCustomHandlers
+      go mod tidy
+      go build -o GoCustomHandlers otel_handler.go
+      if ($LASTEXITCODE -ne 0) {
+        Write-Error "Go build failed"
+        exit 1
+      }
+      Write-Host "✅ Go build completed" -ForegroundColor Green
+
+  postdeploy:
+    shell: pwsh  
+    run: |
+      Write-Host "🔧 Configuring role assignments..." -ForegroundColor Yellow
+      
+      # Get outputs from deployment
+      $functionName = azd env get-values | Select-String "AZURE_FUNCTION_APP_NAME" | ForEach-Object { $_.ToString().Split('=')[1].Trim('"') }
+      $resourceGroup = azd env get-values | Select-String "AZURE_RESOURCE_GROUP" | ForEach-Object { $_.ToString().Split('=')[1].Trim('"') }
+      
+      if ($functionName -and $resourceGroup) {
+        Write-Host "📍 Function: $functionName in RG: $resourceGroup" -ForegroundColor Cyan
+        
+        # Get Function App's managed identity
+        $principalId = az functionapp identity show --name $functionName --resource-group $resourceGroup --query principalId -o tsv
+        
+        if ($principalId) {
+          Write-Host "🔐 Function App Principal ID: $principalId" -ForegroundColor Cyan
+          
+          # Get DCE name (assuming naming convention)
+          $dceName = az monitor data-collection endpoint list --resource-group $resourceGroup --query "[0].name" -o tsv
+          
+          if ($dceName) {
+            Write-Host "📊 DCE Name: $dceName" -ForegroundColor Cyan
+            
+            # Assign Monitoring Metrics Publisher role
+            $roleResult = az role assignment create --assignee $principalId --role "3913510d-42f4-4e42-8a64-420c390055eb" --scope "/subscriptions/$(az account show --query id -o tsv)/resourceGroups/$resourceGroup/providers/Microsoft.Insights/dataCollectionEndpoints/$dceName" 2>$null
+            
+            if ($roleResult) {
+              Write-Host "✅ Role assignment completed successfully" -ForegroundColor Green
+            } else {
+              Write-Host "⚠️  Role assignment may have failed or already exists" -ForegroundColor Yellow
+            }
+          } else {
+            Write-Host "⚠️  DCE not found" -ForegroundColor Yellow
+          }
+        } else {
+          Write-Host "⚠️  Could not get Function App principal ID" -ForegroundColor Yellow
+        }
+      } else {
+        Write-Host "⚠️  Could not determine function name or resource group" -ForegroundColor Yellow
+      }
+      
+      Write-Host "🎉 Deployment completed!" -ForegroundColor Green
+      Write-Host "📊 Monitor your telemetry in Azure Monitor Log Analytics" -ForegroundColor Cyan
