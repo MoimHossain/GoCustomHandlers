@@ -26,6 +26,15 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// AzureMonitorExporter sends telemetry to Azure Monitor DCE
+type AzureMonitorExporter struct {
+	dceEndpoint string
+	dcrRuleId   string
+	streamName  string
+	credential  azcore.TokenCredential
+	httpClient  *http.Client
+}
+
 // Global telemetry components
 var (
 	tracer        trace.Tracer
@@ -35,15 +44,6 @@ var (
 	otelInitialized bool
 	otelShutdown   func(context.Context) error
 )
-
-// AzureMonitorExporter sends telemetry to Azure Monitor DCE
-type AzureMonitorExporter struct {
-	dceEndpoint string
-	dcrRuleId   string
-	streamName  string
-	credential  azcore.TokenCredential
-	httpClient  *http.Client
-}
 
 // TelemetryData represents the data structure for Azure Monitor
 type TelemetryData struct {
