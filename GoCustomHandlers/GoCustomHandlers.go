@@ -465,7 +465,7 @@ func simpleHttpTriggerHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Only send telemetry if span was created successfully
 	if span != nil {
-		sendOtelToAzure(ctx, span.SpanContext(), "http_request", "HTTP request processed successfully", 200, duration, properties)
+		sendOtelToAzure(ctx, span.SpanContext(), "http_request", "[MOIMHA] HTTP request processed successfully", 200, duration, properties)
 	} else {
 		log.Printf("Span not available, skipping telemetry send")
 	}
