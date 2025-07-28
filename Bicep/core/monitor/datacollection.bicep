@@ -32,7 +32,7 @@ resource logAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2022-10
   name: last(split(logAnalyticsWorkspaceId, '/'))
 }
 
-// Custom table for OpenTelemetry data
+// Custom table for OpenTelemetry trace data
 resource customTable 'Microsoft.OperationalInsights/workspaces/tables@2022-10-01' = {
   parent: logAnalyticsWorkspace
   name: 'OpenTelemetryData_CL'
@@ -91,12 +91,63 @@ resource customTable 'Microsoft.OperationalInsights/workspaces/tables@2022-10-01
   }
 }
 
-// Data Collection Rule (DCR) for OpenTelemetry - depends on custom table
+// Custom table for OpenTelemetry metrics data
+resource customMetricsTable 'Microsoft.OperationalInsights/workspaces/tables@2022-10-01' = {
+  parent: logAnalyticsWorkspace
+  name: 'OpenTelemetryMetrics_CL'
+  properties: {
+    totalRetentionInDays: 30
+    plan: 'Analytics'
+    schema: {
+      name: 'OpenTelemetryMetrics_CL'
+      columns: [
+        {
+          name: 'TimeGenerated'
+          type: 'datetime'
+        }
+        {
+          name: 'MetricName'
+          type: 'string'
+        }
+        {
+          name: 'MetricValue'
+          type: 'real'
+        }
+        {
+          name: 'MetricUnit'
+          type: 'string'
+        }
+        {
+          name: 'ServiceName'
+          type: 'string'
+        }
+        {
+          name: 'ServiceVersion'
+          type: 'string'
+        }
+        {
+          name: 'Operation'
+          type: 'string'
+        }
+        {
+          name: 'StatusCode'
+          type: 'int'
+        }
+        {
+          name: 'Properties'
+          type: 'dynamic'
+        }
+      ]
+    }
+  }
+}
+
+// Data Collection Rule (DCR) for OpenTelemetry - depends on custom tables
 resource dataCollectionRule 'Microsoft.Insights/dataCollectionRules@2022-06-01' = {
   name: dcrRuleName
   location: location
   tags: tags
-  dependsOn: [customTable]
+  dependsOn: [customTable, customMetricsTable]
   properties: {
     dataCollectionEndpointId: dataCollectionEndpoint.id
     streamDeclarations: {
@@ -148,6 +199,46 @@ resource dataCollectionRule 'Microsoft.Insights/dataCollectionRules@2022-06-01' 
           }
         ]
       }
+      'Custom-MetricsStream': {
+        columns: [
+          {
+            name: 'TimeGenerated'
+            type: 'datetime'
+          }
+          {
+            name: 'MetricName'
+            type: 'string'
+          }
+          {
+            name: 'MetricValue'
+            type: 'real'
+          }
+          {
+            name: 'MetricUnit'
+            type: 'string'
+          }
+          {
+            name: 'ServiceName'
+            type: 'string'
+          }
+          {
+            name: 'ServiceVersion'
+            type: 'string'
+          }
+          {
+            name: 'Operation'
+            type: 'string'
+          }
+          {
+            name: 'StatusCode'
+            type: 'int'
+          }
+          {
+            name: 'Properties'
+            type: 'dynamic'
+          }
+        ]
+      }
     }
     destinations: {
       logAnalytics: [
@@ -168,8 +259,18 @@ resource dataCollectionRule 'Microsoft.Insights/dataCollectionRules@2022-06-01' 
         outputStream: 'Custom-OpenTelemetryData_CL'
         transformKql: 'source'
       }
+      {
+        streams: [
+          'Custom-MetricsStream'
+        ]
+        destinations: [
+          'workspace'
+        ]
+        outputStream: 'Custom-OpenTelemetryMetrics_CL'
+        transformKql: 'source'
+      }
     ]
-    description: 'Data Collection Rule for OpenTelemetry data from Azure Function'
+    description: 'Data Collection Rule for OpenTelemetry traces and metrics from Azure Function'
   }
 }
 
@@ -179,4 +280,6 @@ output dataCollectionRuleImmutableId string = dataCollectionRule.properties.immu
 output dataCollectionEndpointId string = dataCollectionEndpoint.id
 output dataCollectionRuleId string = dataCollectionRule.id
 output customTableName string = customTable.name
+output customMetricsTableName string = customMetricsTable.name
 output streamName string = 'Custom-OpenTelemetryStream'
+output metricsStreamName string = 'Custom-MetricsStream'

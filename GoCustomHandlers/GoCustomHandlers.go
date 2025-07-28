@@ -37,15 +37,16 @@ type AzureMonitorExporter struct {
 
 // Global telemetry components
 var (
-	tracer        trace.Tracer
-	meter         metric.Meter
-	counter       metric.Int64Counter
-	azureExporter *AzureMonitorExporter
-	otelInitialized bool
-	otelShutdown   func(context.Context) error
+	tracer            trace.Tracer
+	meter             metric.Meter
+	counter           metric.Int64Counter
+	requestDuration   metric.Float64Histogram
+	azureExporter     *AzureMonitorExporter
+	otelInitialized   bool
+	otelShutdown      func(context.Context) error
 )
 
-// TelemetryData represents the data structure for Azure Monitor
+// TelemetryData represents the data structure for Azure Monitor traces
 type TelemetryData struct {
 	TimeGenerated  time.Time              `json:"TimeGenerated"`
 	TraceId        string                 `json:"TraceId"`
@@ -57,6 +58,19 @@ type TelemetryData struct {
 	Message        string                 `json:"Message"`
 	StatusCode     int                    `json:"StatusCode"`
 	Duration       float64                `json:"Duration"`
+	Properties     map[string]interface{} `json:"Properties"`
+}
+
+// MetricData represents the data structure for Azure Monitor metrics
+type MetricData struct {
+	TimeGenerated  time.Time              `json:"TimeGenerated"`
+	MetricName     string                 `json:"MetricName"`
+	MetricValue    float64                `json:"MetricValue"`
+	MetricUnit     string                 `json:"MetricUnit"`
+	ServiceName    string                 `json:"ServiceName"`
+	ServiceVersion string                 `json:"ServiceVersion"`
+	Operation      string                 `json:"Operation"`
+	StatusCode     int                    `json:"StatusCode"`
 	Properties     map[string]interface{} `json:"Properties"`
 }
 
@@ -153,6 +167,76 @@ func (e *AzureMonitorExporter) SendTelemetry(ctx context.Context, data []Telemet
 	return nil
 }
 
+// SendMetrics sends metric data to Azure Monitor DCE
+func (e *AzureMonitorExporter) SendMetrics(ctx context.Context, data []MetricData) error {
+	fmt.Printf("=== [AZURE MONITOR] SendMetrics called ===\n")
+	
+	if e.credential == nil {
+		log.Printf("No credential available, skipping Azure Monitor metric export")
+		return nil
+	}
+
+	fmt.Printf("Getting access token for Azure Monitor metrics...\n")
+	// Get access token
+	token, err := e.credential.GetToken(ctx, policy.TokenRequestOptions{
+		Scopes: []string{"https://monitor.azure.com/.default"},
+	})
+	if err != nil {
+		return fmt.Errorf("failed to get access token: %w", err)
+	}
+	fmt.Printf("Access token obtained successfully for metrics\n")
+
+	// Prepare the request
+	jsonData, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("failed to marshal metric data: %w", err)
+	}
+
+	// Using a different stream name for metrics
+	metricStreamName := "Custom-MetricsStream"
+	url := fmt.Sprintf("%s/dataCollectionRules/%s/streams/%s?api-version=2023-01-01", e.dceEndpoint, e.dcrRuleId, metricStreamName)
+	fmt.Printf("Sending metrics to URL: %s\n", url)
+	fmt.Printf("Metric payload size: %d bytes\n", len(jsonData))
+
+	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return fmt.Errorf("failed to create metric request: %w", err)
+	}
+
+	req.Header.Set("Authorization", "Bearer "+token.Token)
+	req.Header.Set("Content-Type", "application/json")
+
+	fmt.Printf("Making HTTP request to Azure Monitor for metrics...\n")
+	resp, err := e.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to send metric request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Printf("Azure Monitor metric response status: %d\n", resp.StatusCode)
+	fmt.Printf("Expected status: %d (No Content) or %d (OK)\n", http.StatusNoContent, http.StatusOK)
+	
+	// Always read the response body for debugging purposes
+	bodyBytes, readErr := io.ReadAll(resp.Body)
+	if readErr != nil {
+		fmt.Printf("Failed to read metric response body: %v\n", readErr)
+	} else {
+		if len(bodyBytes) > 0 {
+			fmt.Printf("Metric response body: %s\n", string(bodyBytes))
+		} else {
+			fmt.Printf("Metric response body is empty\n")
+		}
+	}
+	
+	// Accept both 204 (No Content) and 200 (OK) as success
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected metric status code: %d", resp.StatusCode)
+	}
+
+	fmt.Printf("Successfully sent %d metric records to Azure Monitor\n", len(data))
+	return nil
+}
+
 // initTelemetry initializes OpenTelemetry with Azure Monitor
 func initTelemetry(ctx context.Context) (func(context.Context) error, error) {
 	fmt.Printf("=== [OTEL INIT] Starting telemetry initialization ===\n")
@@ -239,6 +323,16 @@ func initTelemetry(ctx context.Context) (func(context.Context) error, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create counter: %w", err)
+	}
+
+	// Create histogram for request duration metrics
+	requestDuration, err = meter.Float64Histogram(
+		"http_request_duration_seconds",
+		metric.WithDescription("Duration of HTTP requests in seconds"),
+		metric.WithUnit("s"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request duration histogram: %w", err)
 	}
 
 	fmt.Println("OpenTelemetry initialized successfully")
@@ -334,6 +428,81 @@ func sendOtelToAzure(ctx context.Context, spanCtx trace.SpanContext, operationNa
 			log.Printf("Failed to send telemetry to Azure Monitor: %v", err)
 		} else {
 			fmt.Printf("Telemetry sent successfully to Azure Monitor\n")
+		}
+	}()
+}
+
+// sendMetricsToAzure initializes OTEL if not already done and sends metrics to Azure Monitor
+func sendMetricsToAzure(ctx context.Context, metricName string, metricValue float64, unit string, operation string, statusCode int, properties map[string]interface{}) {
+	fmt.Printf("=== [METRIC DEBUG] sendMetricsToAzure called ===\n")
+	
+	// Initialize OTEL if not already done
+	if !otelInitialized {
+		fmt.Println("OTEL not initialized for metrics, initializing now...")
+		shutdown, err := initTelemetry(ctx)
+		if err != nil {
+			log.Printf("Failed to initialize OTEL during sendMetricsToAzure: %v", err)
+			return
+		}
+		otelShutdown = shutdown
+		otelInitialized = true
+		fmt.Println("OTEL initialization completed in sendMetricsToAzure")
+	}
+
+	// If Azure exporter is not available, skip sending metrics
+	if azureExporter == nil {
+		log.Printf("Azure exporter not available, skipping metric send")
+		
+		// Debug: Check environment variables
+		dceEndpoint := os.Getenv("AZURE_DCE_ENDPOINT_URL")
+		dcrImmutableId := os.Getenv("AZURE_DCR_IMMUTABLE_ID")
+		fmt.Printf("DEBUG - DCE Endpoint: '%s'\n", dceEndpoint)
+		fmt.Printf("DEBUG - DCR ID: '%s'\n", dcrImmutableId)
+		
+		if dceEndpoint == "" {
+			log.Printf("AZURE_DCE_ENDPOINT_URL environment variable is not set")
+		}
+		if dcrImmutableId == "" {
+			log.Printf("AZURE_DCR_IMMUTABLE_ID environment variable is not set")
+		}
+		return
+	}
+
+	fmt.Printf("Azure exporter available, preparing metric data...\n")
+
+	serviceName := os.Getenv("OTEL_SERVICE_NAME")
+	if serviceName == "" {
+		serviceName = "go-custom-handler"
+	}
+
+	serviceVersion := os.Getenv("OTEL_SERVICE_VERSION")
+	if serviceVersion == "" {
+		serviceVersion = "1.0.0"
+	}
+
+	metricData := []MetricData{
+		{
+			TimeGenerated:  time.Now(),
+			MetricName:     metricName,
+			MetricValue:    metricValue,
+			MetricUnit:     unit,
+			ServiceName:    serviceName,
+			ServiceVersion: serviceVersion,
+			Operation:      operation,
+			StatusCode:     statusCode,
+			Properties:     properties,
+		},
+	}
+
+	fmt.Printf("Metric data prepared - Name: %s, Value: %f, Unit: %s\n", metricName, metricValue, unit)
+
+	// Send metrics asynchronously to avoid blocking the request
+	go func() {
+		fmt.Printf("Attempting to send metrics to Azure Monitor...\n")
+		if err := azureExporter.SendMetrics(context.Background(), metricData); err != nil {
+			log.Printf("Failed to send metrics to Azure Monitor: %v", err)
+		} else {
+			fmt.Printf("Metrics sent successfully to Azure Monitor\n")
 		}
 	}()
 }
@@ -454,6 +623,16 @@ func simpleHttpTriggerHandler(w http.ResponseWriter, r *http.Request) {
 		span.SetAttributes(attribute.Int64("duration_ms", duration.Milliseconds()))
 	}
 
+	// Record request duration histogram if histogram exists
+	if requestDuration != nil {
+		requestDuration.Record(ctx, duration.Seconds(), metric.WithAttributes(
+			attribute.String("method", r.Method),
+			attribute.String("endpoint", "/hello"),
+			attribute.Int("status_code", 200),
+		))
+		fmt.Printf("Request duration recorded: %v seconds\n", duration.Seconds())
+	}
+
 	// Send telemetry to Azure Monitor (will initialize OTEL if needed)
 	properties := map[string]interface{}{
 		"invocation_id": invocationId,
@@ -465,10 +644,24 @@ func simpleHttpTriggerHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Only send telemetry if span was created successfully
 	if span != nil {
-		sendOtelToAzure(ctx, span.SpanContext(), "http_request", "[MOIMHA] HTTP request processed successfully", 200, duration, properties)
+		sendOtelToAzure(ctx, span.SpanContext(), "http_request", "[MOIMHA] 1.0.1 HTTP request processed successfully", 200, duration, properties)
 	} else {
 		log.Printf("Span not available, skipping telemetry send")
 	}
+
+	// Send metrics to Azure Monitor - demonstrating metric telemetry scenario
+	metricProperties := map[string]interface{}{
+		"invocation_id": invocationId,
+		"method":        r.Method,
+		"endpoint":      "/hello",
+		"user_agent":    ua,
+	}
+	
+	// Send request duration metric
+	sendMetricsToAzure(ctx, "http_request_duration_seconds", duration.Seconds(), "seconds", "http_request", 200, metricProperties)
+	
+	// Send request count metric (alternative to OTEL counter for Azure Monitor)
+	sendMetricsToAzure(ctx, "http_requests_total", 1.0, "count", "http_request", 200, metricProperties)
 
 	fmt.Printf("Response sent successfully at: %s (duration: %v)\n", t.Format("2006-01-02 15:04:05"), duration)
 }
